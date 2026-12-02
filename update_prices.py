@@ -4,6 +4,8 @@
 2. Fetches the latest quotes:
    - Yahoo Finance via yfinance (no key): WTI (CL=F), Brent (BZ=F), RBOB gasoline (RB=F),
      ULSD/heating oil (HO=F), U.S. Dollar Index (DX-Y.NYB)
+     10-year Treasury yield (^TNX), S&P 500 (^GSPC), Dow (^DJI), Nasdaq (^IXIC)
+   - FRED (St. Louis Fed, no key): Fed funds rate (DFF), 30-year mortgage rate (MORTGAGE30US)
    - AAA national averages (gasprices.aaa.com): regular gas and diesel
 3. Replaces today's reading for each series, rebuilds the 14-day forecast, writes prices.json.
 If a source fails, that series simply keeps its previous data.
@@ -36,8 +38,18 @@ SERIES = {
     "rbob":        {"label": "Gasoline futures (RBOB)", "unit": "$/gallon", "group": "Fuel"},
     "ulsd":        {"label": "Diesel futures (ULSD)",   "unit": "$/gallon", "group": "Fuel"},
     "dxy":         {"label": "U.S. Dollar Index",       "unit": "index",    "group": "Dollar"},
+    "fed_funds":   {"label": "Fed funds rate",          "unit": "%",        "group": "Interest rates"},
+    "t10":         {"label": "10-year Treasury yield",  "unit": "%",        "group": "Interest rates"},
+    "mortgage30":  {"label": "30-year mortgage rate",   "unit": "%",        "group": "Interest rates"},
+    "sp500":       {"label": "S&P 500",                 "unit": "points",   "group": "Stocks"},
+    "dow":         {"label": "Dow Jones",               "unit": "points",   "group": "Stocks"},
+    "nasdaq":      {"label": "Nasdaq Composite",        "unit": "points",   "group": "Stocks"},
 }
-YAHOO = {"wti": "CL=F", "brent": "BZ=F", "rbob": "RB=F", "ulsd": "HO=F", "dxy": "DX-Y.NYB"}
+YAHOO = {"wti": "CL=F", "brent": "BZ=F", "rbob": "RB=F", "ulsd": "HO=F", "dxy": "DX-Y.NYB",
+         "t10": "^TNX", "sp500": "^GSPC", "dow": "^DJI", "nasdaq": "^IXIC"}
+# FRED (St. Louis Fed) public CSV downloads, no key needed
+FRED = {"fed_funds": "DFF", "mortgage30": "MORTGAGE30US"}
+HISTORY_DAYS = 100
 UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"}
 LOOKBACK_DAYS = 45
 HORIZON = 14
@@ -55,7 +67,7 @@ def get(url, timeout=25):
 
 def yahoo_direct(symbol):
     last_err = None
-    for attempt in range(3):
+    for attempt in range(2):
         for host in ("query1", "query2"):
             url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{urllib.request.quote(symbol)}?range=5d&interval=1d"
             try:
@@ -65,7 +77,7 @@ def yahoo_direct(symbol):
                 return price, day
             except Exception as e:
                 last_err = e
-        time.sleep(4 * (attempt + 1))
+        time.sleep(3)
     raise last_err
 
 
@@ -82,6 +94,41 @@ def yahoo_quote(symbol):
     except Exception as e:
         print(f"yfinance {symbol}: {e}", file=sys.stderr)
     return yahoo_direct(symbol)
+
+
+def yahoo_history(symbol):
+    """~3 months of daily closes as [(date_iso, price)] via yfinance. Empty list if unavailable."""
+    try:
+        import yfinance as yf
+        hist = yf.Ticker(symbol).history(period="3mo", interval="1d", auto_adjust=False).dropna(subset=["Close"])
+        out = []
+        for ts, close in hist["Close"].items():
+            day = (ts.tz_convert(ET) if ts.tzinfo else ts).date().isoformat()
+            out.append((day, float(close)))
+        return out
+    except Exception as e:
+        print(f"yfinance history {symbol}: {e}", file=sys.stderr)
+        return []
+
+
+def fred_series(series_id):
+    """Recent observations from FRED as [(date_iso, value)]."""
+    start = (datetime.now(ET).date() - timedelta(days=HISTORY_DAYS)).isoformat()
+    text = get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={start}")
+    out = []
+    for line in text.strip().splitlines()[1:]:
+        parts = line.split(",")
+        if len(parts) >= 2 and parts[1] not in ("", "."):
+            try:
+                out.append((parts[0], float(parts[1])))
+            except ValueError:
+                pass
+    return out
+
+
+def fix_yield(symbol, v):
+    # Yahoo has at times quoted ^TNX as yield x10 (e.g. 42.5 for 4.25%)
+    return v / 10 if symbol == "^TNX" and v > 20 else v
 
 
 def aaa_national():
@@ -138,9 +185,33 @@ def main(path="prices.json"):
         return pts[-1]["value"] if pts else None
 
     new = {}
+    backfilled = 0
     for key, sym in YAHOO.items():
+        hist = yahoo_history(sym)
+        if hist:
+            # Real daily closes replace older estimated points
+            for k in [k for k, r in actual.items() if k[0] == key and "1-month change" in r.get("source", "")]:
+                del actual[k]
+            for day, val in hist[:-1]:
+                actual[(key, day)] = {"series": key, "date": day, "value": round(fix_yield(sym, val), 4), "source": "Yahoo Finance daily close"}
+                backfilled += 1
+            day, val = hist[-1]
+            new[key] = (fix_yield(sym, val), day, "Yahoo Finance")
+            continue
         try:
-            new[key] = (*yahoo_quote(sym), "Yahoo Finance")
+            val, day = yahoo_quote(sym)
+            new[key] = (fix_yield(sym, val), day, "Yahoo Finance")
+        except Exception as e:
+            print(f"skip {key}: {e}", file=sys.stderr)
+    for key, sid in FRED.items():
+        try:
+            obs = fred_series(sid)
+            for day, val in obs[:-1]:
+                actual[(key, day)] = {"series": key, "date": day, "value": round(val, 4), "source": "Federal Reserve (FRED)"}
+                backfilled += 1
+            if obs:
+                day, val = obs[-1]
+                new[key] = (val, day, "Federal Reserve (FRED)")
         except Exception as e:
             print(f"skip {key}: {e}", file=sys.stderr)
     try:
@@ -171,7 +242,7 @@ def main(path="prices.json"):
     out = {"rows": rows, "updated": datetime.now(timezone.utc).isoformat(timespec="seconds") if new else data.get("updated")}
     with open(path, "w") as f:
         json.dump(out, f, separators=(",", ":"))
-    print(f"wrote {len(rows)} rows, {len(new)} new readings")
+    print(f"wrote {len(rows)} rows, {len(new)} new readings, {backfilled} history points refreshed")
 
 
 if __name__ == "__main__":

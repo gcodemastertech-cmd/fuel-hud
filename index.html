@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Fuel HUD</title>
-<meta name="description" content="Crude oil, fuel and U.S. dollar prices with a 2-week forecast. Updates hourly.">
+<meta name="description" content="Crude oil, fuel, dollar, interest rate and stock market prices with a 2-week forecast. Updates hourly.">
 <meta name="theme-color" content="#070b14">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -16,7 +16,7 @@
 :root{
   --bg:#070b14; --panel:rgba(16,26,46,.72); --line:rgba(120,170,255,.16);
   --text:#e6f0ff; --dim:#8a9bbd; --up:#ff4d6d; --down:#2ef2a0;
-  --oil:#ffb020; --fuel:#3dff8f; --usd:#2ee6ff; --acc:var(--oil);
+  --oil:#ffb020; --fuel:#3dff8f; --usd:#2ee6ff; --rate:#b98cff; --stock:#ff5ec8; --acc:var(--oil);
   --mono:ui-monospace,"SF Mono","Roboto Mono",Menlo,Consolas,monospace;
   --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
 }
@@ -35,7 +35,7 @@ body{
 .wrap{max-width:1100px;margin:0 auto;padding:calc(14px + env(safe-area-inset-top)) 12px calc(24px + env(safe-area-inset-bottom));}
 .top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;}
 h1{font-family:var(--mono);font-weight:700;font-size:18px;letter-spacing:.14em;text-transform:uppercase;margin:0;
-  background:linear-gradient(90deg,var(--usd),var(--fuel) 50%,var(--oil));-webkit-background-clip:text;background-clip:text;color:transparent;}
+  background:linear-gradient(90deg,var(--usd),var(--fuel) 30%,var(--oil) 55%,var(--stock) 80%,var(--rate));-webkit-background-clip:text;background-clip:text;color:transparent;}
 .live{font-family:var(--mono);font-size:11px;letter-spacing:.16em;color:var(--fuel);border:1px solid rgba(61,255,143,.35);border-radius:999px;padding:3px 10px;display:inline-flex;align-items:center;gap:6px;background:rgba(61,255,143,.06);}
 .live.stale{color:var(--oil);border-color:rgba(255,176,32,.4);background:rgba(255,176,32,.06);}
 .dot{width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor;}
@@ -54,7 +54,7 @@ h1{font-family:var(--mono);font-weight:700;font-size:18px;letter-spacing:.14em;t
 .group{font-family:var(--mono);font-size:11px;font-weight:600;color:var(--g);text-transform:uppercase;letter-spacing:.22em;margin:16px 0 8px;display:flex;align-items:center;gap:8px;}
 .group::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--g),transparent);opacity:.5;}
 .list .group:first-child{margin-top:0;}
-.g-oil{--g:var(--oil)} .g-fuel{--g:var(--fuel)} .g-usd{--g:var(--usd)}
+.g-oil{--g:var(--oil)} .g-fuel{--g:var(--fuel)} .g-usd{--g:var(--usd)} .g-rate{--g:var(--rate)} .g-stock{--g:var(--stock)}
 .cards{display:flex;flex-direction:column;gap:8px;}
 .card{all:unset;box-sizing:border-box;cursor:pointer;position:relative;
   background:linear-gradient(135deg,rgba(255,255,255,.04),transparent 60%),var(--panel);
@@ -68,7 +68,7 @@ h1{font-family:var(--mono);font-weight:700;font-size:18px;letter-spacing:.14em;t
 .unit{grid-area:unit;font-size:11px;color:var(--dim);}
 .val{grid-area:val;justify-self:end;font-family:var(--mono);font-weight:700;font-size:22px;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--g);text-shadow:0 0 12px color-mix(in srgb,var(--g) 55%,transparent);}
 .chg{grid-area:chg;justify-self:end;font-family:var(--mono);font-size:12px;white-space:nowrap;color:var(--dim);}
-.chg.up{color:var(--up)} .chg.down{color:var(--down)}
+.chg.up,.chg.bad{color:var(--up)} .chg.down,.chg.good{color:var(--down)}
 .fc{grid-area:fc;font-size:12px;color:var(--dim);margin-top:6px;padding-top:6px;border-top:1px dashed var(--line);}
 .fc b{font-family:var(--mono);color:var(--text);}
 .fc span{font-family:var(--mono);}
@@ -98,7 +98,7 @@ h1{font-family:var(--mono);font-weight:700;font-size:18px;letter-spacing:.14em;t
 <body>
 <div class="wrap">
   <div class="top">
-    <h1>Fuel · Oil · Dollar</h1>
+    <h1>Fuel · Oil · Markets</h1>
     <span class="live" id="live"><span class="dot"></span><span id="live-t">LOADING</span></span>
   </div>
   <p class="lede" id="lede">Loading prices…</p>
@@ -139,12 +139,31 @@ h1{font-family:var(--mono);font-weight:700;font-size:18px;letter-spacing:.14em;t
       ['ulsd', 'Diesel futures', 'wholesale, $ per gallon']] },
     { name: 'Dollar', cls: 'g-usd', color: '#2ee6ff', items: [
       ['dxy', 'U.S. Dollar Index', 'vs. 6 major currencies']] },
+    { name: 'Interest rates', cls: 'g-rate', color: '#b98cff', items: [
+      ['fed_funds', 'Fed funds rate', 'effective overnight rate'],
+      ['t10', '10-year Treasury yield', 'U.S. government bond'],
+      ['mortgage30', '30-year mortgage rate', 'national avg, fixed (weekly)']] },
+    { name: 'Stocks', cls: 'g-stock', color: '#ff5ec8', items: [
+      ['sp500', 'S&P 500', 'index points'],
+      ['dow', 'Dow Jones', 'index points'],
+      ['nasdaq', 'Nasdaq Composite', 'index points']] },
   ];
   const INFO = {};
   GROUPS.forEach((g) => g.items.forEach(([id, label, unit]) => { INFO[id] = { label, unit, color: g.color }; }));
+  // kind: usd (prices), index (dollar index), pct (interest rates), pts (stock indexes)
+  const KIND = { dxy: 'index', fed_funds: 'pct', t10: 'pct', mortgage30: 'pct', sp500: 'pts', dow: 'pts', nasdaq: 'pts' };
+  const kind = (s) => KIND[s] || 'usd';
+  // Which direction is good news: fuel/oil up = bad, stocks up = good, dollar/rates neutral
+  const upIs = (s) => ({ usd: 'bad', pts: 'good' })[kind(s)] || null;
   const dec = (s) => (s === 'rbob' || s === 'ulsd') ? 3 : 2;
-  const money = (s) => s !== 'dxy';
-  const fmt = (s, v) => (v == null || isNaN(v)) ? '—' : (money(s) ? '$' : '') + Number(v).toFixed(dec(s));
+  const money = (s) => kind(s) === 'usd';
+  const fmt = (s, v) => {
+    if (v == null || isNaN(v)) return '—';
+    const n = Number(v), k = kind(s);
+    if (k === 'pct') return n.toFixed(2) + '%';
+    if (k === 'pts') return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return (k === 'usd' ? '$' : '') + n.toFixed(dec(s));
+  };
   const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const DOW = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   const parse = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)); };
@@ -188,8 +207,11 @@ h1{font-family:var(--mono);font-weight:700;font-size:18px;letter-spacing:.14em;t
         const chg = el('span', 'chg');
         if (s && s.change != null) {
           const c = Number(s.change.toFixed(dec(id)));
-          chg.textContent = (c > 0 ? '▲ +' : c < 0 ? '▼ -' : '') + Math.abs(c).toFixed(dec(id)) + ' (' + (s.pct > 0 ? '+' : '') + s.pct.toFixed(1) + '%) since ' + fd(parse(s.prev.date));
-          if (id !== 'dxy' && c !== 0) chg.classList.add(c > 0 ? 'up' : 'down');
+          const amt = kind(id) === 'pts' ? Math.abs(c).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : Math.abs(c).toFixed(dec(id));
+          const rel = kind(id) === 'pct' ? ' pts' : ' (' + (s.pct > 0 ? '+' : '') + s.pct.toFixed(1) + '%)';
+          chg.textContent = (c > 0 ? '▲ +' : c < 0 ? '▼ -' : '') + amt + rel + ' since ' + fd(parse(s.prev.date));
+          const u = upIs(id);
+          if (u && c !== 0) chg.classList.add((c > 0) === (u === 'good') ? 'good' : 'bad');
         } else chg.textContent = '—';
         const fc = el('span', 'fc');
         if (s && s.f) {
@@ -223,7 +245,12 @@ h1{font-family:var(--mono);font-weight:700;font-size:18px;letter-spacing:.14em;t
     const ticks = []; for (let t = t0; t <= t1 + step / 2; t += step) ticks.push(+t.toFixed(10));
     return { ticks, lo: t0, hi: t1 };
   }
-  const tickFmt = (s, v) => (money(s) ? '$' : '') + (money(s) && Math.abs(v) < 20 ? v.toFixed(2) : (+v.toFixed(2)).toString());
+  const tickFmt = (s, v) => {
+    const k = kind(s);
+    if (k === 'pct') return (+v.toFixed(2)) + '%';
+    if (k === 'pts') return Math.abs(v) >= 10000 ? (v / 1000).toFixed(v % 1000 ? 1 : 0) + 'k' : Math.round(v).toLocaleString('en-US');
+    return (money(s) ? '$' : '') + (money(s) && Math.abs(v) < 20 ? v.toFixed(2) : (+v.toFixed(2)).toString());
+  };
 
   function chart(box, kind) {
     box.replaceChildren();
@@ -314,7 +341,7 @@ h1{font-family:var(--mono);font-weight:700;font-size:18px;letter-spacing:.14em;t
     const sum = data.sum;
     const lede = $('lede'); lede.replaceChildren();
     const b = (id) => { const e = el('b', null, sum[id] && sum[id].last ? fmt(id, sum[id].last.value) : '—'); e.style.color = INFO[id].color; e.style.textShadow = '0 0 10px ' + INFO[id].color + '73'; return e; };
-    lede.append('WTI crude is at ', b('wti'), ', regular gas averages ', b('pump_gas'), ' at the pump, and the dollar index is ', b('dxy'), '.');
+    lede.append('WTI crude is at ', b('wti'), ', regular gas averages ', b('pump_gas'), ', the S&P 500 is at ', b('sp500'), ', and the 10-year Treasury yields ', b('t10'), '.');
     buildList(sum); select(sel, false);
     const upd = data.updated ? new Date(data.updated) : null;
     const ageH = upd ? (Date.now() - upd.getTime()) / 36e5 : null;
