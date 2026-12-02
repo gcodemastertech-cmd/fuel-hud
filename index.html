@@ -247,7 +247,7 @@ h1{font-family:var(--mono);font-weight:700;font-size:18px;letter-spacing:.14em;t
   }
   const tickFmt = (s, v) => {
     const k = kind(s);
-    if (k === 'pct') return (+v.toFixed(2)) + '%';
+    if (k === 'pct') return (+v.toFixed(3)) + '%';
     if (k === 'pts') return Math.abs(v) >= 10000 ? (v / 1000).toFixed(v % 1000 ? 1 : 0) + 'k' : Math.round(v).toLocaleString('en-US');
     return (money(s) ? '$' : '') + (money(s) && Math.abs(v) < 20 ? v.toFixed(2) : (+v.toFixed(2)).toString());
   };
