@@ -2,7 +2,7 @@
 
 1. Reads prices.json (history + old forecast).
 2. Fetches the latest quotes:
-   - Yahoo Finance chart API (no key): WTI (CL=F), Brent (BZ=F), RBOB gasoline (RB=F),
+   - Yahoo Finance via yfinance (no key): WTI (CL=F), Brent (BZ=F), RBOB gasoline (RB=F),
      ULSD/heating oil (HO=F), U.S. Dollar Index (DX-Y.NYB)
    - AAA national averages (gasprices.aaa.com): regular gas and diesel
 3. Replaces today's reading for each series, rebuilds the 14-day forecast, writes prices.json.
@@ -18,6 +18,7 @@ import json
 import math
 import re
 import sys
+import time
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 
@@ -52,20 +53,35 @@ def get(url, timeout=25):
         return r.read().decode("utf-8", "replace")
 
 
-def yahoo_quote(symbol):
+def yahoo_direct(symbol):
     last_err = None
-    for host in ("query1", "query2"):
-        url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{urllib.request.quote(symbol)}?range=5d&interval=1d"
-        try:
-            meta = json.loads(get(url))["chart"]["result"][0]["meta"]
-            break
-        except Exception as e:
-            last_err = e
-    else:
-        raise last_err
-    price = float(meta["regularMarketPrice"])
-    day = datetime.fromtimestamp(int(meta["regularMarketTime"]), tz=ET).date().isoformat()
-    return price, day
+    for attempt in range(3):
+        for host in ("query1", "query2"):
+            url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{urllib.request.quote(symbol)}?range=5d&interval=1d"
+            try:
+                meta = json.loads(get(url))["chart"]["result"][0]["meta"]
+                price = float(meta["regularMarketPrice"])
+                day = datetime.fromtimestamp(int(meta["regularMarketTime"]), tz=ET).date().isoformat()
+                return price, day
+            except Exception as e:
+                last_err = e
+        time.sleep(4 * (attempt + 1))
+    raise last_err
+
+
+def yahoo_quote(symbol):
+    """Latest price for a Yahoo symbol. Uses yfinance (handles Yahoo's cookie/rate checks) when installed."""
+    try:
+        import yfinance as yf
+        hist = yf.Ticker(symbol).history(period="5d", interval="1d", auto_adjust=False)
+        hist = hist.dropna(subset=["Close"])
+        if len(hist):
+            ts = hist.index[-1]
+            day = (ts.tz_convert(ET) if ts.tzinfo else ts).date().isoformat()
+            return float(hist["Close"].iloc[-1]), day
+    except Exception as e:
+        print(f"yfinance {symbol}: {e}", file=sys.stderr)
+    return yahoo_direct(symbol)
 
 
 def aaa_national():
@@ -77,7 +93,8 @@ def aaa_national():
     if len(nums) < 4:
         raise ValueError("AAA row incomplete")
     today = datetime.now(ET).date().isoformat()
-    return {"pump_gas": (nums[0], today), "pump_diesel": (nums[-1], today)}
+    # Columns: Regular, Mid-Grade, Premium, Diesel, E85
+    return {"pump_gas": (nums[0], today), "pump_diesel": (nums[3], today)}
 
 
 def forecast(points):

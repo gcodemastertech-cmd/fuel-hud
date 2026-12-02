@@ -20,6 +20,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install yfinance
+        run: pip install --quiet yfinance
       - name: Fetch prices and rebuild forecast
         run: python update_prices.py prices.json
       - name: Save if anything changed
