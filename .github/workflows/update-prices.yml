@@ -23,15 +23,16 @@ jobs:
       - name: Install yfinance
         run: pip install --quiet yfinance
       - name: Fetch prices and rebuild forecast
-        run: python update_prices.py prices.json
+        run: python update_prices.py prices.json states.json
       - name: Save if anything changed
         run: |
-          if git diff --quiet prices.json; then
+          git add -N states.json 2>/dev/null || true
+          if git diff --quiet prices.json states.json; then
             echo "No changes."
           else
             git config user.name "fuel-hud-bot"
             git config user.email "fuel-hud-bot@users.noreply.github.com"
-            git add prices.json
+            git add prices.json states.json
             git commit -m "Update prices $(date -u +'%Y-%m-%d %H:%M UTC')"
             git push
           fi

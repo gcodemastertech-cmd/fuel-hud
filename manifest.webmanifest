@@ -1,7 +1,7 @@
 {
   "name": "Fuel HUD – Fuel, Oil & Markets Tracker",
   "short_name": "Fuel HUD",
-  "description": "Crude oil, fuel, dollar, interest rates and stocks with a 2-week forecast. Updates hourly.",
+  "description": "Gas, diesel, crude oil, home energy, metals, Bitcoin, rates, inflation and stocks with a 2-week forecast. Updates hourly.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

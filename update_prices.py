@@ -41,14 +41,22 @@ SERIES = {
     "fed_funds":   {"label": "Fed funds rate",          "unit": "%",        "group": "Interest rates"},
     "t10":         {"label": "10-year Treasury yield",  "unit": "%",        "group": "Interest rates"},
     "mortgage30":  {"label": "30-year mortgage rate",   "unit": "%",        "group": "Interest rates"},
+    "ng":          {"label": "Natural gas",             "unit": "$/MMBtu",  "group": "Home energy"},
+    "propane":     {"label": "Propane",                 "unit": "$/gallon", "group": "Home energy"},
+    "gold":        {"label": "Gold",                    "unit": "$/oz",     "group": "Metals & crypto"},
+    "silver":      {"label": "Silver",                  "unit": "$/oz",     "group": "Metals & crypto"},
+    "btc":         {"label": "Bitcoin",                 "unit": "$",        "group": "Metals & crypto"},
+    "cpi":         {"label": "Inflation (CPI)",         "unit": "% yearly", "group": "Interest rates"},
     "sp500":       {"label": "S&P 500",                 "unit": "points",   "group": "Stocks"},
     "dow":         {"label": "Dow Jones",               "unit": "points",   "group": "Stocks"},
     "nasdaq":      {"label": "Nasdaq Composite",        "unit": "points",   "group": "Stocks"},
 }
 YAHOO = {"wti": "CL=F", "brent": "BZ=F", "rbob": "RB=F", "ulsd": "HO=F", "dxy": "DX-Y.NYB",
-         "t10": "^TNX", "sp500": "^GSPC", "dow": "^DJI", "nasdaq": "^IXIC"}
+         "t10": "^TNX", "sp500": "^GSPC", "dow": "^DJI", "nasdaq": "^IXIC",
+         "ng": "NG=F", "gold": "GC=F", "silver": "SI=F", "btc": "BTC-USD"}
 # FRED (St. Louis Fed) public CSV downloads, no key needed
-FRED = {"fed_funds": "DFF", "mortgage30": "MORTGAGE30US"}
+FRED = {"fed_funds": "DFF", "mortgage30": "MORTGAGE30US", "propane": "DPROPANEMBTX"}
+NO_FORECAST = {"cpi"}  # monthly report: a 14-day forecast isn't meaningful
 HISTORY_DAYS = 100
 UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"}
 LOOKBACK_DAYS = 45
@@ -111,9 +119,9 @@ def yahoo_history(symbol):
         return []
 
 
-def fred_series(series_id):
+def fred_series(series_id, days=HISTORY_DAYS):
     """Recent observations from FRED as [(date_iso, value)]. Retries; FRED can be slow."""
-    start = (datetime.now(ET).date() - timedelta(days=HISTORY_DAYS)).isoformat()
+    start = (datetime.now(ET).date() - timedelta(days=days)).isoformat()
     url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={start}"
     text, last_err = None, None
     for attempt in range(3):
@@ -149,6 +157,102 @@ def freddie_mortgage():
     if not m:
         raise ValueError("Freddie Mac rate not found")
     return [(datetime.now(ET).date().isoformat(), float(m.group(1)))]
+
+
+def cpi_yoy():
+    """Year-over-year CPI inflation (%) by month, from FRED CPIAUCSL."""
+    obs = fred_series("CPIAUCSL", days=3 * 366)
+    by = dict(obs)
+    out = []
+    for day, val in obs:
+        y, m, d = day.split("-")
+        prev = by.get(f"{int(y) - 1:04d}-{m}-{d}")
+        if prev:
+            out.append((day, round((val / prev - 1) * 100, 2)))
+    return out[-24:]
+
+
+STATE_NAMES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California", "CO": "Colorado",
+    "CT": "Connecticut", "DE": "Delaware", "DC": "District of Columbia", "FL": "Florida", "GA": "Georgia",
+    "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas",
+    "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland", "MA": "Massachusetts", "MI": "Michigan",
+    "MN": "Minnesota", "MS": "Mississippi", "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada",
+    "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York", "NC": "North Carolina",
+    "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma", "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island",
+    "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas", "UT": "Utah", "VT": "Vermont",
+    "VA": "Virginia", "WA": "Washington", "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming",
+}
+
+
+def aaa_states():
+    """Current regular and diesel averages for every state: {code: (regular, diesel)}."""
+    html = get("https://gasprices.aaa.com/state-gas-price-averages/")
+    out = {}
+    for m in re.finditer(r"state=([A-Z]{2})\"[^>]*>.*?</tr>", html, re.S):
+        row = m.group(0)
+        reg = re.search(r'class="regular"[^>]*>\s*\$\s*([0-9.]+)', row)
+        dsl = re.search(r'class="diesel"[^>]*>\s*\$\s*([0-9.]+)', row)
+        if reg and dsl:
+            out[m.group(1)] = (float(reg.group(1)), float(dsl.group(1)))
+    if len(out) < 40:
+        raise ValueError(f"only {len(out)} states parsed")
+    return out
+
+
+def aaa_state_history(code):
+    """Yesterday / week-ago / month-ago averages for one state: [(date, regular, diesel)]."""
+    html = get(f"https://gasprices.aaa.com/?state={code}")
+    today = datetime.now(ET).date()
+    out = []
+    for label, back in (("Yesterday Avg", 1), ("Week Ago Avg", 7), ("Month Ago Avg", 30)):
+        m = re.search(label + r"\.?\s*</td>(.*?)</tr>", html, re.S)
+        if m:
+            nums = [float(x) for x in re.findall(r"\$\s*([0-9]+\.[0-9]+)", m.group(1))]
+            if len(nums) >= 4:
+                out.append(((today - timedelta(days=back)).isoformat(), nums[0], nums[3]))
+    return out
+
+
+def update_states(path="states.json"):
+    try:
+        with open(path) as f:
+            st = json.load(f)
+    except Exception:
+        st = {"states": {}}
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    today = datetime.now(ET).date().isoformat()
+    cutoff = (datetime.now(ET).date() - timedelta(days=120)).isoformat()
+    try:
+        cur = aaa_states()
+    except Exception as e:
+        print(f"skip states: {e}", file=sys.stderr)
+        return
+    for code, (reg, dsl) in cur.items():
+        s = st["states"].setdefault(code, {"name": STATE_NAMES.get(code, code), "reg": [], "dsl": []})
+        hist = {d: (r, g) for d, r, g in s.get("hist", [])}
+        if len(hist) < 3:  # one-time backfill from the state's own page
+            try:
+                for d, r, g in aaa_state_history(code):
+                    hist.setdefault(d, (r, g))
+                time.sleep(0.4)
+            except Exception as e:
+                print(f"backfill {code}: {e}", file=sys.stderr)
+        hist[today] = (reg, dsl)
+        days = sorted(d for d in hist if d >= cutoff)
+        s["hist"] = [[d, hist[d][0], hist[d][1]] for d in days]
+        s["name"] = STATE_NAMES.get(code, code)
+        s["fetched"] = now
+        fc = {}
+        for i, key in ((1, "reg"), (2, "dsl")):
+            pts = [(date.fromisoformat(r[0]), r[i]) for r in s["hist"]]
+            fc[key] = [[x["date"], x["value"], x["low"], x["high"]] for x in forecast(pts)] if len(pts) >= 2 else []
+        s["fc"] = fc
+        s.pop("reg", None); s.pop("dsl", None)
+    st["updated"] = now
+    with open(path, "w") as f:
+        json.dump(st, f, separators=(",", ":"))
+    print(f"states: {len(cur)} updated")
 
 
 def fix_yield(symbol, v):
@@ -228,6 +332,14 @@ def main(path="prices.json"):
             new[key] = (fix_yield(sym, val), day, "Yahoo Finance")
         except Exception as e:
             print(f"skip {key}: {e}", file=sys.stderr)
+    try:
+        obs = cpi_yoy()
+        for day, val in obs[:-1]:
+            actual[("cpi", day)] = {"series": "cpi", "date": day, "value": val, "source": "BLS CPI via FRED"}
+        if obs:
+            new["cpi"] = (obs[-1][1], obs[-1][0], "BLS CPI via FRED")
+    except Exception as e:
+        print(f"skip cpi: {e}", file=sys.stderr)
     backups = {"fed_funds": (nyfed_effr, "Federal Reserve Bank of New York"),
                "mortgage30": (freddie_mortgage, "Freddie Mac")}
     for key, sid in FRED.items():
@@ -253,12 +365,15 @@ def main(path="prices.json"):
     except Exception as e:
         print(f"skip AAA: {e}", file=sys.stderr)
 
+    fetched = dict(data.get("fetched", {}))
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
     for key, (val, day, src) in new.items():
         prev = last_value(key)
-        if prev and abs(val / prev - 1) > MAX_JUMP:
+        if prev and abs(val / prev - 1) > MAX_JUMP and key not in ("btc", "cpi"):
             print(f"skip {key}: {val} vs last {prev} looks wrong", file=sys.stderr)
             continue
         actual[(key, day)] = {"series": key, "date": day, "value": round(val, 4), "source": src}
+        fetched[key] = now_iso
         print(f"{key} = {val} ({day}, {src})")
 
     rows = []
@@ -267,16 +382,17 @@ def main(path="prices.json"):
         for r in pts:
             rows.append({"series": key, **info, "date": r["date"], "kind": "actual", "value": r["value"],
                          "low": None, "high": None, "source": r.get("source", "")})
-        if len(pts) >= 2:
+        if len(pts) >= 2 and key not in NO_FORECAST:
             for fr in forecast([(date.fromisoformat(r["date"]), r["value"]) for r in pts]):
                 rows.append({"series": key, **info, "date": fr["date"], "kind": "forecast", "value": fr["value"],
                              "low": fr["low"], "high": fr["high"], "source": "Forecast"})
 
-    out = {"rows": rows, "updated": datetime.now(timezone.utc).isoformat(timespec="seconds") if new else data.get("updated")}
+    out = {"rows": rows, "fetched": fetched, "updated": datetime.now(timezone.utc).isoformat(timespec="seconds") if new else data.get("updated")}
     with open(path, "w") as f:
         json.dump(out, f, separators=(",", ":"))
     print(f"wrote {len(rows)} rows, {len(new)} new readings, {backfilled} history points refreshed")
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    main(*sys.argv[1:2])
+    update_states(sys.argv[2] if len(sys.argv) > 2 else "states.json")
