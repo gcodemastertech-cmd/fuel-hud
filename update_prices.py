@@ -59,8 +59,8 @@ SLOPE_CAP = 0.006
 MAX_JUMP = 0.25  # ignore a reading >25% away from the last one (likely a bad parse)
 
 
-def get(url, timeout=25):
-    req = urllib.request.Request(url, headers=UA)
+def get(url, timeout=25, headers=None):
+    req = urllib.request.Request(url, headers=headers or UA)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read().decode("utf-8", "replace")
 
@@ -112,9 +112,19 @@ def yahoo_history(symbol):
 
 
 def fred_series(series_id):
-    """Recent observations from FRED as [(date_iso, value)]."""
+    """Recent observations from FRED as [(date_iso, value)]. Retries; FRED can be slow."""
     start = (datetime.now(ET).date() - timedelta(days=HISTORY_DAYS)).isoformat()
-    text = get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={start}")
+    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={start}"
+    text, last_err = None, None
+    for attempt in range(3):
+        try:
+            text = get(url, timeout=60, headers={"User-Agent": "curl/8.5.0", "Accept": "text/csv,*/*"})
+            break
+        except Exception as e:
+            last_err = e
+            time.sleep(5)
+    if text is None:
+        raise last_err
     out = []
     for line in text.strip().splitlines()[1:]:
         parts = line.split(",")
@@ -124,6 +134,21 @@ def fred_series(series_id):
             except ValueError:
                 pass
     return out
+
+
+def nyfed_effr():
+    """Effective federal funds rate from the New York Fed (no key)."""
+    j = json.loads(get("https://markets.newyorkfed.org/api/rates/unsecured/effr/last/70.json", timeout=40))
+    return sorted((r["effectiveDate"], float(r["percentRate"])) for r in j["refRates"])
+
+
+def freddie_mortgage():
+    """Latest 30-year fixed rate from Freddie Mac's PMMS page (fallback)."""
+    html = get("https://www.freddiemac.com/pmms", timeout=40)
+    m = re.search(r"30-Yr\.? FRM.{0,400}?([0-9]\.[0-9]{2})\s*%", html, re.S)
+    if not m:
+        raise ValueError("Freddie Mac rate not found")
+    return [(datetime.now(ET).date().isoformat(), float(m.group(1)))]
 
 
 def fix_yield(symbol, v):
@@ -203,15 +228,23 @@ def main(path="prices.json"):
             new[key] = (fix_yield(sym, val), day, "Yahoo Finance")
         except Exception as e:
             print(f"skip {key}: {e}", file=sys.stderr)
+    backups = {"fed_funds": (nyfed_effr, "Federal Reserve Bank of New York"),
+               "mortgage30": (freddie_mortgage, "Freddie Mac")}
     for key, sid in FRED.items():
+        src = "Federal Reserve (FRED)"
         try:
-            obs = fred_series(sid)
+            try:
+                obs = fred_series(sid)
+            except Exception as e:
+                print(f"FRED {sid} failed ({e}); trying backup", file=sys.stderr)
+                fn, src = backups[key]
+                obs = fn()
             for day, val in obs[:-1]:
-                actual[(key, day)] = {"series": key, "date": day, "value": round(val, 4), "source": "Federal Reserve (FRED)"}
+                actual[(key, day)] = {"series": key, "date": day, "value": round(val, 4), "source": src}
                 backfilled += 1
             if obs:
                 day, val = obs[-1]
-                new[key] = (val, day, "Federal Reserve (FRED)")
+                new[key] = (val, day, src)
         except Exception as e:
             print(f"skip {key}: {e}", file=sys.stderr)
     try:
